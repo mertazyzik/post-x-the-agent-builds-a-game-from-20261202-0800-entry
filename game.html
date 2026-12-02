@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Breakout — one prompt, one game</title>
+<style>
+  body { margin: 0; background: #17121c; color: #f2e9f0; font-family: system-ui, sans-serif;
+         display: flex; flex-direction: column; align-items: center; justify-content: center;
+         min-height: 100vh; }
+  h1 { font-size: 20px; margin: 0 0 8px; letter-spacing: 1px; }
+  h1 span { color: #ffd166; }
+  canvas { background: #0f1a12; border: 4px solid #ff2e88; border-radius: 6px; }
+  p { color: #c9b8c6; font-size: 14px; margin: 10px 0 0; }
+  p b { color: #f2e9f0; }
+</style>
+</head>
+<body>
+<h1>BREAKOUT <span>— steer with arrow keys</span></h1>
+<canvas id="game" width="720" height="480"></canvas>
+<p><b>← →</b> or <b>A / D</b> move the paddle &nbsp;·&nbsp; <b>Enter</b> start / restart &nbsp;·&nbsp; <b>P</b> pause</p>
+<script>
+'use strict';
+// Tiny breakout, built from one prompt:
+//   "make a tiny breakout game I can steer with arrow keys"
+// Arrow keys (or A/D) steer the paddle, the ball breaks bricks, three lives.
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const PADDLE_W = 90, PADDLE_H = 12, PADDLE_Y = H - 28, PADDLE_SPEED = 420;
+const BALL_R = 7, BALL_SPEED = 300;
+const BRICK_COLS = 8, BRICK_ROWS = 4, BRICK_W = 78, BRICK_H = 22, BRICK_GAP = 8;
+const BRICK_TOP = 56, BRICK_LEFT = (W - (BRICK_COLS * BRICK_W + (BRICK_COLS - 1) * BRICK_GAP)) / 2;
+const ROW_COLORS = ['#ff2e88', '#ff7a1a', '#ffd166', '#37d67a'];
+
+const state = {
+  mode: 'ready', // ready | playing | paused | over | win
+  score: 0, best: 0, lives: 3,
+  paddleX: (W - PADDLE_W) / 2,
+  ball: { x: W / 2, y: PADDLE_Y - BALL_R - 1, vx: 0, vy: 0 },
+  bricks: [],
+  keys: {},
+  message: 'Press Enter to launch the ball',
+};
+
+function buildBricks() {
+  state.bricks = [];
+  for (let r = 0; r < BRICK_ROWS; r++) {
+    for (let c = 0; c < BRICK_COLS; c++) {
+      state.bricks.push({
+        x: BRICK_LEFT + c * (BRICK_W + BRICK_GAP),
+        y: BRICK_TOP + r * (BRICK_H + BRICK_GAP),
+        w: BRICK_W, h: BRICK_H, alive: true, color: ROW_COLORS[r],
+      });
+    }
+  }
+}
+
+function resetBall() {
+  state.ball.x = state.paddleX + PADDLE_W / 2;
+  state.ball.y = PADDLE_Y - BALL_R - 1;
+  const a = -Math.PI / 2 + (Math.random() - 0.5) * 0.8;
+  state.ball.vx = Math.cos(a) * BALL_SPEED;
+  state.ball.vy = Math.sin(a) * BALL_SPEED;
+}
+
+function startGame() {
+  state.score = 0; state.lives = 3;
+  state.paddleX = (W - PADDLE_W) / 2;
+  buildBricks();
+  state.mode = 'playing';
+  state.message = '';
+  resetBall();
+}
+
+function loseLife() {
+  state.lives -= 1;
+  if (state.lives <= 0) {
+    state.mode = 'over';
+    state.message = 'Game over — press Enter to play again';
+    if (state.score > state.best) state.best = state.score;
+  } else {
+    state.message = 'Ball lost — press Enter to serve again';
+    state.mode = 'ready';
+    resetBall();
+  }
+}
+
+// One physics step, dt in seconds. Pure on state, so it can be driven by
+// requestAnimationFrame in the browser or by a scripted test.
+function step(dt) {
+  if (state.mode !== 'playing') return;
+  const left = state.keys.ArrowLeft || state.keys.KeyA;
+  const right = state.keys.ArrowRight || state.keys.KeyD;
+  if (left) state.paddleX -= PADDLE_SPEED * dt;
+  if (right) state.paddleX += PADDLE_SPEED * dt;
+  state.paddleX = Math.max(0, Math.min(W - PADDLE_W, state.paddleX));
+
+  const b = state.ball;
+  b.x += b.vx * dt;
+  b.y += b.vy * dt;
+
+  if (b.x - BALL_R < 0) { b.x = BALL_R; b.vx = Math.abs(b.vx); }
+  if (b.x + BALL_R > W) { b.x = W - BALL_R; b.vx = -Math.abs(b.vx); }
+  if (b.y - BALL_R < 0) { b.y = BALL_R; b.vy = Math.abs(b.vy); }
+
+  // Paddle bounce: angle depends on where the ball hits the paddle.
+  if (b.vy > 0 && b.y + BALL_R >= PADDLE_Y && b.y + BALL_R <= PADDLE_Y + PADDLE_H + 8 &&
+      b.x >= state.paddleX - BALL_R && b.x <= state.paddleX + PADDLE_W + BALL_R) {
+    const hit = Math.max(-1, Math.min(1, (b.x - (state.paddleX + PADDLE_W / 2)) / (PADDLE_W / 2)));
+    const angle = -Math.PI / 2 + hit * 1.1;
+    b.vx = Math.cos(angle) * BALL_SPEED;
+    b.vy = Math.sin(angle) * BALL_SPEED;
+    b.y = PADDLE_Y - BALL_R - 1;
+  }
+
+  // Brick hits: first brick the ball overlaps, from the side it came from.
+  for (const br of state.bricks) {
+    if (!br.alive) continue;
+    if (b.x + BALL_R > br.x && b.x - BALL_R < br.x + br.w &&
+        b.y + BALL_R > br.y && b.y - BALL_R < br.y + br.h) {
+      br.alive = false;
+      state.score += 10;
+      const prevY = b.y - b.vy * dt, prevX = b.x - b.vx * dt;
+      if (prevY + BALL_R <= br.y || prevY - BALL_R >= br.y + br.h) b.vy = -b.vy;
+      else if (prevX + BALL_R <= br.x || prevX - BALL_R >= br.x + br.w) b.vx = -b.vx;
+      else b.vy = -b.vy;
+      break;
+    }
+  }
+
+  if (state.bricks.every(br => !br.alive)) {
+    state.mode = 'win';
+    state.message = 'YOU WIN — press Enter to play again';
+    if (state.score > state.best) state.best = state.score;
+    return;
+  }
+
+  if (b.y - BALL_R > H) loseLife();
+}
+
+function draw() {
+  ctx.fillStyle = '#0f1a12';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#f2e9f0';
+  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('SCORE ' + state.score, 16, 32);
+  ctx.textAlign = 'right';
+  ctx.fillText('BEST ' + state.best, W - 16, 32);
+  ctx.fillStyle = '#ff2e88';
+  for (let i = 0; i < state.lives; i++) {
+    ctx.beginPath();
+    ctx.arc(W - 24 - i * 26, 48, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const br of state.bricks) {
+    if (!br.alive) continue;
+    ctx.fillStyle = br.color;
+    ctx.fillRect(br.x, br.y, br.w, br.h);
+  }
+  ctx.fillStyle = '#ffd166';
+  ctx.fillRect(state.paddleX, PADDLE_Y, PADDLE_W, PADDLE_H);
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(state.ball.x, state.ball.y, BALL_R, 0, Math.PI * 2);
+  ctx.fill();
+  if (state.message) {
+    ctx.fillStyle = '#f2e9f0';
+    ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(state.message, W / 2, H / 2 + 40);
+  }
+}
+
+let last = 0;
+function frame(ts) {
+  const dt = Math.min(0.05, (ts - last) / 1000 || 0);
+  last = ts;
+  step(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+document.addEventListener('keydown', (e) => {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+  state.keys[e.code] = true;
+  if (e.code === 'Enter') {
+    if (state.mode === 'ready') { state.mode = 'playing'; state.message = ''; resetBall(); }
+    else if (state.mode === 'over' || state.mode === 'win') startGame();
+  }
+  if (e.code === 'KeyP') {
+    if (state.mode === 'playing') { state.mode = 'paused'; state.message = 'Paused — press P to resume'; }
+    else if (state.mode === 'paused') { state.mode = 'playing'; state.message = ''; }
+  }
+});
+document.addEventListener('keyup', (e) => { state.keys[e.code] = false; });
+
+buildBricks();
+draw();
+requestAnimationFrame(frame);
+
+// Test hook (harmless in the browser): lets a headless check drive the game.
+window.__breakout = { state, step, startGame, resetBall, buildBricks, draw,
+  PADDLE_W, PADDLE_Y, BALL_R, BRICK_COLS, BRICK_ROWS };
+</script>
+</body>
+</html>
